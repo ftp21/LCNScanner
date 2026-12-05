@@ -124,7 +124,7 @@ class LCNScanner:
 					self.ruleList[name] = name
 					rulesIndex += 1
 		config.plugins.LCNScanner.rules = ConfigSelection(default="Default", choices=self.ruleList)
-		config.plugins.LCNScanner.useSpacerLines = ConfigYesNo(default=False)
+		config.plugins.LCNScanner.useSpacerLines = ConfigYesNo(default=True)
 		config.plugins.LCNScanner.addServiceNames = ConfigYesNo(default=False)
 		config.plugins.LCNScanner.useDescriptionLines = ConfigYesNo(default=False)
 		# Bouquet destination/position/name are persistent settings shown on the main
@@ -489,7 +489,7 @@ class LCNScanner:
 					break
 		return bouquets
 
-	def writeBouquet(self, mode, medium, serviceLCNs, markers, bouquetTarget=None):
+	def writeBouquet(self, mode, medium, serviceLCNs, markers, bouquetTarget=None, fillTo=None):
 		def insertMarker(mode, lcn):
 			if lcn in markers[mode]:
 				bouquet.append(f"#SERVICE 1:64:0:0:0:0:0:0:0:0::{markers[mode][lcn]}")
@@ -533,6 +533,19 @@ class LCNScanner:
 			serviceCount += 1
 			if useDescriptionLines:
 				bouquet.append(f"#DESCRIPTION {name}")
+		# Pad the bouquet with spacer lines up to 'fillTo' (rules.xml
+		# <rule type="fill" mode="..." upto="..."/>) so that any user bouquet
+		# placed after this one starts numbering just above the fill value,
+		# e.g. fill upto 1000 makes the next bouquet begin at 1001. The fill
+		# relies on spacer lines actually being written, so it is skipped when
+		# "Use spacer lines" is disabled.
+		if fillTo and useSpacerLines and fillTo > index:
+			while index < fillTo:
+				bouquet.append("#SERVICE 1:832:D:0:0:0:0:0:0:0:")
+				index += 1
+			print(f"[LCNScanner] Bouquet '{displayName}' padded with spacers up to channel {fillTo}.")
+		elif fillTo and not useSpacerLines:
+			print(f"[LCNScanner] Fill rule up to channel {fillTo} ignored: 'Use spacer lines' is disabled.")
 		if serviceCount > MAX_BOUQUET_SERVICES:
 			print(f"[LCNScanner] Warning: Bouquet '{displayName}' contains {serviceCount} services, above the recommended limit of {MAX_BOUQUET_SERVICES}.")
 		# Save bouquet content. When overwriting an existing bouquet its entry in
@@ -590,6 +603,10 @@ class LCNScanner:
 			"TV": {},
 			"Radio": {}
 		}
+		fills = {
+			"TV": None,
+			"Radio": None
+		}
 		rules = config.plugins.LCNScanner.rules.value if config.plugins.LCNScanner.rules.value in self.ruleList.keys() else self.ruleList[0][0]
 		dom = self.rulesDom.findall(f".//rules[@name='{rules}']/rule[@type='duplicate']")
 		if dom is not None:
@@ -640,7 +657,18 @@ class LCNScanner:
 							print(f"[LCNScanner] Marker '{element.text}' will be added before {mode} LCN {lcn}.")
 						except ValueError as err:
 							print(f"[LCNScanner] Error: Invalid marker LCN '{lcn}' specified!  ({err})")
-		return duplicate, renumbers, markers
+		dom = self.rulesDom.findall(f".//rules[@name='{rules}']/rule[@type='fill']")
+		if dom is not None:
+			for element in dom:
+				modes = self.getModes(element)
+				for mode in modes:
+					upto = element.get("upto")
+					try:
+						fills[mode] = int(upto)
+						print(f"[LCNScanner] The {mode} LCN bouquet will be padded up to channel {fills[mode]}.")
+					except ValueError as err:
+						print(f"[LCNScanner] Error: Fill 'upto' value '{upto}' is invalid!  ({err})")
+		return duplicate, renumbers, markers, fills
 
 	def prepareScan(self):
 		# Phase A/B: load, parse and group the LCN entries and work out, for each
@@ -649,7 +677,7 @@ class LCNScanner:
 		# of conflicts so the caller can decide whether to ask the user, without
 		# writing anything yet.
 		print("[LCNScanner] LCN scan started.")
-		duplicate, renumbers, markers = self.loadRules()
+		duplicate, renumbers, markers, fills = self.loadRules()
 		lcndb = self.loadLCNs()
 		groupsByMode = {}
 		servicesByMode = {}
@@ -666,6 +694,7 @@ class LCNScanner:
 			"duplicate": duplicate,
 			"renumbers": renumbers,
 			"markers": markers,
+			"fills": fills,
 			"groupsByMode": groupsByMode,
 		}
 		return conflicts
@@ -676,7 +705,7 @@ class LCNScanner:
 		# rest of the box for the whole duration of a large scan. callback(conflicts)
 		# is invoked once both modes are done, exactly as prepareScan() would return.
 		print("[LCNScanner] LCN scan started.")
-		duplicate, renumbers, markers = self.loadRules()
+		duplicate, renumbers, markers, fills = self.loadRules()
 		lcndb = self.loadLCNs()
 		groupsByMode = {}
 		conflicts = []
@@ -688,6 +717,7 @@ class LCNScanner:
 					"duplicate": duplicate,
 					"renumbers": renumbers,
 					"markers": markers,
+					"fills": fills,
 					"groupsByMode": groupsByMode,
 				}
 				callback(conflicts)
@@ -722,6 +752,7 @@ class LCNScanner:
 		duplicate = self.scanState["duplicate"]
 		renumbers = self.scanState["renumbers"]
 		markers = self.scanState["markers"]
+		fills = self.scanState["fills"]
 		groupsByMode = self.scanState["groupsByMode"]
 		lcns = []
 		writtenExisting = set()
@@ -732,7 +763,7 @@ class LCNScanner:
 				if target in writtenExisting:
 					print(f"[LCNScanner] Warning: Bouquet '{target}' is being overwritten again within the same scan; only the last write will remain.")
 				writtenExisting.add(target)
-			self.writeBouquet(mode, medium, serviceLCNs, markers, bouquetTarget)
+			self.writeBouquet(mode, medium, serviceLCNs, markers, bouquetTarget, fills.get(mode))
 
 		for mode in ("TV", "Radio"):
 			cableLCNs, satelliteLCNs, terrestrialLCNs, _ = self.resolveConflicts(mode, groupsByMode[mode], duplicate, renumbers, choices, remember=True)

@@ -17,5 +17,6 @@
 	</rules>
 	<rules name="Italia">
 		<rule type="duplicate" mode="All" range="600-699"></rule>
+		<rule type="fill" mode="TV" upto="1000"></rule>
 	</rules>
 </rulesxml>
